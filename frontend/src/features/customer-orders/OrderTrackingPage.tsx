@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useStore } from '../../context/StoreContext'
 import { Badge } from '../../components/Badge'
@@ -15,6 +16,7 @@ import {
   paymentStatusTone,
 } from '../../lib/labels'
 import type { OrderStatus } from '../../data/types'
+import { api } from '../../lib/api'
 
 const flow = ['NEW', 'ACCEPTED', 'PREPARING', 'READY', 'SERVED'] as const
 
@@ -26,10 +28,74 @@ const stepLabels: Record<Exclude<OrderStatus, 'CANCELLED'>, string> = {
   SERVED: 'تم التقديم',
 }
 
+type OrderWithTable = {
+  id: string
+  orderNumber: string
+  status: OrderStatus
+  paymentStatus: import('../../data/types').PaymentStatus
+  createdAt: string
+  acceptedAt?: string | null
+  preparingAt?: string | null
+  readyAt?: string | null
+  servedAt?: string | null
+  cancelledReason?: string | null
+  customerNote?: string | null
+  totalAmount: number
+  items: Array<{
+    id: string
+    itemNameSnapshot: string
+    quantity: number
+    lineTotal: number
+    notes?: string | null
+  }>
+  table?: { tableNumber: number; label?: string | null } | null
+}
+
 export function OrderTrackingPage() {
   const { orderId } = useParams()
-  const { orders, tables, settings } = useStore()
-  const order = orders.find((entry) => entry.id === orderId)
+  const { settings } = useStore()
+  const [order, setOrder] = useState<OrderWithTable | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    if (!orderId) {
+      setLoading(false)
+      return
+    }
+    let token = ''
+    try {
+      token = sessionStorage.getItem(`hsh-order-token-${orderId}`) ?? ''
+    } catch {
+      token = ''
+    }
+    api
+      .getPublicOrder(orderId, token)
+      .then((o) => {
+        if (active) setOrder(o as unknown as OrderWithTable)
+      })
+      .catch(() => {
+        if (active) setOrder(null)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [orderId])
+
+  if (loading) {
+    return (
+      <div className="page-narrow">
+        <EmptyState
+          icon={<ReceiptIcon />}
+          title="جاري تحميل الطلب"
+          description="يرجى الانتظار..."
+        />
+      </div>
+    )
+  }
 
   if (!order) {
     return (
@@ -48,16 +114,15 @@ export function OrderTrackingPage() {
     )
   }
 
-  const table = tables.find((entry) => entry.id === order.tableId)
   const currentIndex = flow.indexOf(order.status as (typeof flow)[number])
   const isCancelled = order.status === 'CANCELLED'
 
   const timestamps: Record<Exclude<OrderStatus, 'CANCELLED'>, string | undefined> = {
     NEW: order.createdAt,
-    ACCEPTED: order.acceptedAt,
-    PREPARING: order.preparingAt,
-    READY: order.readyAt,
-    SERVED: order.servedAt,
+    ACCEPTED: order.acceptedAt ?? undefined,
+    PREPARING: order.preparingAt ?? undefined,
+    READY: order.readyAt ?? undefined,
+    SERVED: order.servedAt ?? undefined,
   }
 
   return (
@@ -67,7 +132,7 @@ export function OrderTrackingPage() {
           <span className="tracking-head__eyebrow">طلب رقم</span>
           <h1>#{order.orderNumber}</h1>
           <p>
-            {table ? `طاولة ${table.tableNumber}` : 'طاولة'} —{' '}
+            {order.table ? `طاولة ${order.table.tableNumber}` : 'طاولة'} —{' '}
             {formatDateTime(order.createdAt)}
           </p>
         </div>

@@ -1,0 +1,482 @@
+BACKEND.md – Lazzeh Restaurant System
+Backend, Database, and API Specification Document
+
+Tech Stack: NestJS + TypeScript + Prisma + PostgreSQL
+Deployment: Local server inside the restaurant's network (Local Network).
+UI Language: Arabic RTL.
+
+1. Backend Responsibilities
+The backend is the single source of truth for all data and operations:
+- Fetching the food menu, categories, and meal details.
+- Validating QR codes and linking them to the correct table.
+- Creating orders and calculating prices and totals.
+- Saving notes, quantities, and details for each order.
+- Allowing modifications based on order status and user permissions.
+- Sending orders immediately to the kitchen display system (KDS).
+- Managing preparation statuses.
+- Managing menu items, images, prices, categories, and tables.
+- Recording payments and calculating actual revenues.
+- Providing statistics for orders, tables, and revenues.
+- Managing Admin and Chef accounts.
+
+Golden Rule: Never trust any price or total sent by the browser. The backend must retrieve the current price from the database and calculate the total itself.
+
+2. System Architecture & Deployment
+- The restaurant's laptop runs NestJS and PostgreSQL.
+- The React frontend is built as static files and served by NestJS from the same server.
+- NestJS listens on `0.0.0.0` so that devices on the restaurant's local network can access it.
+- Mobile phones connect to the laptop's local IP address, e.g., `http://192.168.1.50:3000`.
+- Each table's QR code contains a link with a random `tableToken`.
+- The system does not require external internet after setup, only an internal Wi-Fi network.
+- Do not use Cloud DB, Cloud Storage, or any mandatory external service.
+
+3. Roles & Permissions
+Role | Permissions
+--- | ---
+PUBLIC / CUSTOMER | Read menu, validate table, create order, view and modify their own order under specific conditions.
+CHEF | View active orders, accept orders, start preparation, mark as ready, view kitchen history.
+ADMIN | Full administrative permissions: menu, images, prices, tables, orders, payments, reports, staff, and settings.
+
+Customers do not need to create an account. They must receive a random, order-specific `orderAccessToken` so no one else can view their order by guessing the order number.
+
+4. Database – Tables & Fields
+Use UUIDs for primary keys, Decimal for monetary values, and UTC timestamps in the database.
+
+4.1 `users`
+Restaurant staff accounts.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+fullName | VARCHAR(120) | Required
+username | VARCHAR(60) | Unique
+passwordHash | TEXT | Hash only
+role | ENUM (UserRole) | ADMIN or CHEF
+isActive | BOOLEAN | Default true
+createdAt | TIMESTAMP |
+updatedAt | TIMESTAMP |
+
+4.2 `dining_tables`
+Restaurant tables and their associated QR codes.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+tableNumber | INT | Unique, visible table number
+label | VARCHAR(80) | Optional name
+publicToken | VARCHAR(80) | Unique, random, and unguessable
+isActive | BOOLEAN | Default true
+createdAt | TIMESTAMP |
+updatedAt | TIMESTAMP |
+
+Note: Do not use the table number alone as the access secret. Use a random `publicToken`. When revoking or reprinting a QR code, the token can be rotated.
+
+4.3 `categories`
+Menu categories (grills, appetizers, drinks, desserts, etc.).
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+name | VARCHAR(100) | Required
+description | TEXT | Nullable
+sortOrder | INT | Display order
+isActive | BOOLEAN | Default true
+createdAt | TIMESTAMP |
+updatedAt | TIMESTAMP |
+
+4.4 `menu_items`
+Dishes and drinks displayed on the menu.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+categoryId | UUID | FK -> categories.id
+name | VARCHAR(140) | Required
+description | TEXT | Nullable
+price | DECIMAL(10,2) | Current price, >= 0
+imagePath | TEXT | Local image path
+isAvailable | BOOLEAN | Can it be ordered right now?
+isActive | BOOLEAN | Is it active in menu management?
+sortOrder | INT | Display order
+createdAt | TIMESTAMP |
+updatedAt | TIMESTAMP |
+
+Note: `isAvailable = false` hides the order button or marks the item as unavailable, while `isActive = false` hides it completely from the public menu.
+
+4.5 `orders`
+Every submission from a customer creates an independent order, even if the same table has a previous order. This allows tracking order history and revenue per table.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+orderNumber | BIGINT | Unique, clear number for the kitchen
+tableId | UUID | FK -> dining_tables.id
+status | ENUM (OrderStatus) | Current status
+paymentStatus | ENUM (PaymentStatus) | Payment status
+subtotal | DECIMAL(10,2) | Sum of items
+discountAmount | DECIMAL(10,2) | Default 0
+totalAmount | DECIMAL(10,2) | Final total
+customerNote | TEXT | General order note
+orderAccessTokenHash | TEXT | Hash storage for the customer tracking token
+idempotencyKey | VARCHAR(100) | To prevent duplicate orders on resubmission
+createdAt | TIMESTAMP | Order creation time
+updatedAt | TIMESTAMP | Last modification time
+acceptedAt | TIMESTAMP | Nullable
+preparingAt | TIMESTAMP | Nullable
+readyAt | TIMESTAMP | Nullable
+servedAt | TIMESTAMP | Nullable
+cancelledAt | TIMESTAMP | Nullable
+cancelledReason | TEXT | Nullable
+
+4.6 `order_items`
+Details of dishes within an order.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+orderId | UUID | FK -> orders.id
+menuItemId | UUID | FK -> menu_items.id, nullable (if item is soft-deleted/disabled)
+itemNameSnapshot | VARCHAR(140) | Item name at the time of order
+unitPrice | DECIMAL(10,2) | Price at the time of order
+quantity | INT | Greater than 0
+lineTotal | DECIMAL(10,2) | unitPrice * quantity
+notes | TEXT | Specific notes for this item
+createdAt | TIMESTAMP |
+
+Note: Store `itemNameSnapshot` and `unitPrice` so that historical orders do not change if a meal's name or price is updated later.
+
+4.7 `order_status_history`
+Audit log for every status change.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+orderId | UUID | FK -> orders.id
+changedByUserId | UUID | FK -> users.id, nullable (for system changes)
+oldStatus | ENUM (OrderStatus) | Nullable upon creation
+newStatus | ENUM (OrderStatus) | New status
+note | TEXT | Reason or note
+createdAt | TIMESTAMP |
+
+4.8 `payments`
+Record of actually collected funds. Sending an order to the kitchen does not mean the restaurant has collected payment.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+orderId | UUID | FK -> orders.id
+amount | DECIMAL(10,2) | Payment amount
+method | ENUM (PaymentMethod) | CASH / CARD / OTHER
+status | ENUM (PaymentRecordStatus) | COMPLETED / REFUNDED
+receivedByUserId | UUID | FK -> users.id, nullable
+paidAt | TIMESTAMP | Time of collection
+note | TEXT | Nullable
+
+4.9 `restaurant_settings`
+Restaurant settings.
+Field | Type | Constraints / Description
+--- | --- | ---
+id | UUID | PK
+restaurantName | VARCHAR(140) | Restaurant name
+currencyCode | VARCHAR(3) | Actual currency (do not assume USD)
+timezone | VARCHAR(80) | Timezone for reports
+updatedAt | TIMESTAMP |
+
+5. Relationships
+- One `Category` contains many `MenuItems`.
+- One `DiningTable` has many `Orders`.
+- One `Order` contains many `OrderItems`.
+- One `MenuItem` can appear in many `OrderItems`.
+- One `Order` has many `OrderStatusHistory` entries.
+- One `User` can record many status changes.
+- One `Order` can have many `Payments`.
+- One `User` can record many `Payments`.
+
+6. ERD (Entity Relationship Diagram)
+```mermaid
+erDiagram
+    USERS ||--o{ ORDER_STATUS_HISTORY : changes
+    USERS ||--o{ PAYMENTS : receives
+    CATEGORIES ||--o{ MENU_ITEMS : contains
+    DINING_TABLES ||--o{ ORDERS : has
+    ORDERS ||--|{ ORDER_ITEMS : contains
+    MENU_ITEMS ||--o{ ORDER_ITEMS : referenced_by
+    ORDERS ||--o{ ORDER_STATUS_HISTORY : history
+    ORDERS ||--o{ PAYMENTS : payments
+
+    USERS {
+        uuid id PK
+        string username UK
+        string passwordHash
+        string role
+        boolean isActive
+    }
+    CATEGORIES {
+        uuid id PK
+        string name
+        int sortOrder
+        boolean isActive
+    }
+    MENU_ITEMS {
+        uuid id PK
+        uuid categoryId FK
+        string name
+        decimal price
+        string imagePath
+        boolean isAvailable
+        boolean isActive
+    }
+    DINING_TABLES {
+        uuid id PK
+        int tableNumber UK
+        string publicToken UK
+        boolean isActive
+    }
+    ORDERS {
+        uuid id PK
+        bigint orderNumber UK
+        uuid tableId FK
+        string status
+        string paymentStatus
+        decimal totalAmount
+    }
+    ORDER_ITEMS {
+        uuid id PK
+        uuid orderId FK
+        uuid menuItemId FK
+        string itemNameSnapshot
+        decimal unitPrice
+        int quantity
+        text notes
+    }
+    ORDER_STATUS_HISTORY {
+        uuid id PK
+        uuid orderId FK
+        uuid changedByUserId FK
+        string oldStatus
+        string newStatus
+    }
+    PAYMENTS {
+        uuid id PK
+        uuid orderId FK
+        uuid receivedByUserId FK
+        decimal amount
+        string method
+        string status
+    }
+```
+
+7. Allowed Values (Enums)
+- `UserRole`: ADMIN, CHEF
+- `OrderStatus`:
+  - NEW (Newly arrived)
+  - ACCEPTED (Accepted by kitchen)
+  - PREPARING (In preparation)
+  - READY (Ready)
+  - SERVED (Served)
+  - CANCELLED (Cancelled)
+- `PaymentStatus`: UNPAID, PARTIALLY_PAID, PAID, REFUNDED
+- `PaymentMethod`: CASH, CARD, OTHER
+- `PaymentRecordStatus`: COMPLETED, REFUNDED
+
+8. Complete API Routes
+Base URL: `/api/v1`
+All following routes are proposed as the official contract between React and NestJS. Use DTOs and `ValidationPipe`, and do not mix database logic inside Controllers.
+
+8.1 Public Customer Menu
+Method | Route | Function
+--- | --- | ---
+GET | `/public/tables/:token` | Validate QR and return public table data
+GET | `/public/menu` | Public menu with active categories and available items
+GET | `/public/menu/categories` | Active categories
+GET | `/public/menu/categories/:categoryId/items` | Items of a specific category
+GET | `/public/menu/items/:itemId` | Meal details, image, and price
+
+8.2 Customer Orders
+Method | Route | Function
+--- | --- | ---
+POST | `/public/orders` | Create a new order for the table
+GET | `/public/orders/:orderId` | Order details using the order access token
+GET | `/public/orders/:orderId/status` | Track order status
+PATCH | `/public/orders/:orderId` | Modify order (only if status is NEW)
+POST | `/public/orders/:orderId/cancel` | Request cancellation per restaurant policy
+
+Order Creation Rules:
+- Body contains `tableToken`, items `{ menuItemId, quantity, notes }`, and a general note.
+- Backend does NOT accept item prices from the client.
+- Validates that the table is active and all items are active and available.
+- Calculates prices from the database.
+- Creates the order and its items within a Database Transaction.
+- Returns `orderNumber` and `orderAccessToken` to the customer (do not store the plaintext token in the DB).
+- Use `Idempotency-Key` to prevent duplicate orders when the submit button is clicked multiple times or retried.
+
+Order Modification Rules:
+- Customers can only modify an order if its status is `NEW`.
+- Once accepted by the kitchen, direct modification by the customer is not allowed in v1.
+- Upon modification, recalculate the total from the DB and log the changes.
+- Do not allow the customer to modify `tableId`.
+
+8.3 Staff Authentication
+Method | Route | Function
+--- | --- | ---
+POST | `/auth/login` | Admin or Chef login
+POST | `/auth/logout` | Logout
+GET | `/auth/me` | Current staff member details
+
+Note: Use a secure `HttpOnly` session cookie suitable for local deployment, or JWT in a secure cookie. Do not store access tokens in `LocalStorage` without a clear reason. Passwords must be hashed using Argon2 or bcrypt.
+
+8.4 Category Management (ADMIN)
+Method | Route | Function
+--- | --- | ---
+GET | `/admin/categories` | List categories
+POST | `/admin/categories` | Add category
+GET | `/admin/categories/:id` | Category details
+PATCH | `/admin/categories/:id` | Update name, description, and sort order
+DELETE | `/admin/categories/:id` | Soft-delete/disable category
+PATCH | `/admin/categories/:id/activation` | Activate / deactivate category
+
+8.5 Item & Image Management (ADMIN)
+Method | Route | Function
+--- | --- | ---
+GET | `/admin/menu-items` | List all items with filters
+POST | `/admin/menu-items` | Add item
+GET | `/admin/menu-items/:id` | Item details
+PATCH | `/admin/menu-items/:id` | Update name, description, price, and category
+DELETE | `/admin/menu-items/:id` | Soft-delete/disable item
+POST | `/admin/menu-items/:id/image` | Upload / replace image
+DELETE | `/admin/menu-items/:id/image` | Delete current image
+PATCH | `/admin/menu-items/:id/availability` | Toggle available / unavailable
+PATCH | `/admin/menu-items/reorder` | Reorder items
+
+Note: Images are saved in a local folder such as `uploads/menu/`. Validate file type and size, and generate a safe filename. Do not store large images as Base64 inside PostgreSQL.
+
+8.6 Table & QR Code Management (ADMIN)
+Method | Route | Function
+--- | --- | ---
+GET | `/admin/tables` | List tables
+POST | `/admin/tables` | Create table and generate token
+GET | `/admin/tables/:id` | Table details
+PATCH | `/admin/tables/:id` | Update table number / label
+DELETE | `/admin/tables/:id` | Disable table
+POST | `/admin/tables/:id/rotate-token` | Revoke old QR and generate a new token
+GET | `/admin/tables/:id/qr` | Download QR code image for the table
+
+Note: The QR code must contain a URL like: `http://192.168.1.50:3000/menu?table=<PUBLIC_TOKEN>`
+The final address depends on the static IP reserved for the laptop in the router. Do not print QR codes before fixing this IP address.
+
+8.7 Kitchen Display (CHEF / ADMIN)
+Method | Route | Function
+--- | --- | ---
+GET | `/kitchen/orders` | Active orders sorted from oldest to newest
+GET | `/kitchen/orders/:id` | Order details
+PATCH | `/kitchen/orders/:id/status` | Update order status
+GET | `/kitchen/orders/history` | Completed / cancelled orders
+
+Default Flow: `NEW -> ACCEPTED -> PREPARING -> READY -> SERVED`
+Cancellation is allowed according to role permissions and policy. Do not allow illogical status jumps.
+
+8.8 Order Management (ADMIN)
+Method | Route | Function
+--- | --- | ---
+GET | `/admin/orders` | List orders with search and filters
+GET | `/admin/orders/:id` | Order details
+PATCH | `/admin/orders/:id` | Administrative edit with audit log
+POST | `/admin/orders/:id/cancel` | Cancel order with reason
+PATCH | `/admin/orders/:id/status` | Update status with Admin privileges
+
+Note: Any administrative edit to an order must record who made it, when, and what changed. Never silently alter historical orders.
+
+8.9 Payments & Reports (ADMIN)
+Method | Route | Function
+--- | --- | ---
+POST | `/admin/orders/:id/payments` | Record a payment
+GET | `/admin/orders/:id/payments` | View order payments
+POST | `/admin/payments/:id/refund` | Record a refund
+GET | `/admin/reports/summary` | Daily / weekly / monthly summary
+GET | `/admin/reports/revenue` | Revenue within a date range
+GET | `/admin/reports/tables` | Total orders and sales per table
+GET | `/admin/reports/top-items` | Most ordered items
+GET | `/admin/reports/orders` | Order counts by status and period
+
+Reporting Standards:
+- Order value does not necessarily equal collected cash.
+- Revenue (Collected Amounts) = Sum of completed payments minus refunds.
+- Order Value = Sum of totals of non-cancelled orders.
+- Historical Table Revenue = Sum of order values attributed to that table (actual collected amounts can also be displayed separately).
+- Use the restaurant's configured `timezone` when determining the start and end of days, weeks, and months.
+
+8.10 Staff & Settings (ADMIN)
+Method | Route | Function
+--- | --- | ---
+GET | `/admin/users` | List staff members
+POST | `/admin/users` | Create staff member
+GET | `/admin/users/:id` | Staff member details
+PATCH | `/admin/users/:id` | Update name, role, and activation status
+PATCH | `/admin/users/:id/password` | Change password
+GET | `/admin/settings` | View restaurant settings
+PATCH | `/admin/settings` | Update restaurant name, currency, and timezone
+
+9. Real-Time Updates for Kitchen & Frontends
+Use WebSocket or Socket.IO via NestJS.
+Suggested Events:
+- `order.created`: New order for kitchen and admin dashboard.
+- `order.updated`: Allowed order modification.
+- `order.status.updated`: Order status change for customer and admin dashboard.
+- `menu.updated`: Menu or item availability change.
+- `table.updated`: Table data/status change when needed.
+
+Note: Real-time events do not replace the REST API. Upon reconnection, the frontend must re-fetch current data from the API.
+
+10. Indexes & Constraints
+- Unique: `users.username`
+- Unique: `dining_tables.tableNumber`, `dining_tables.publicToken`
+- Unique: `orders.orderNumber`
+- Index: `orders (tableId, createdAt)`
+- Index: `orders (status, createdAt)`
+- Index: `order_items (orderId)`
+- Check: `quantity > 0`
+- Check: `price >= 0` and non-negative monetary amounts
+- Use Foreign Keys and deletion policies that prevent loss of historical records.
+- Use Transactions when creating orders, modifying order items, and recording payments.
+
+11. Suggested NestJS Modules
+```text
+src/
+├── auth/
+├── users/
+├── categories/
+├── menu-items/
+├── tables/
+├── orders/
+├── kitchen/
+├── payments/
+├── reports/
+├── settings/
+├── uploads/
+├── realtime/
+├── prisma/
+└── common/
+```
+For each module, separate:
+- `Controller`: Handling HTTP requests.
+- `Service`: Business logic.
+- `DTOs`: Input validation.
+- `Prisma`: Database access via `PrismaService`.
+- `Guards/Decorators`: Authorization when needed.
+
+12. Environment Variables
+```env
+NODE_ENV=production
+PORT=3000
+DATABASE_URL="postgresql://restaurant_app:CHANGE_ME@localhost:5432/restaurant_qr?schema=public"
+SESSION_SECRET="CHANGE_ME_TO_A_LONG_RANDOM_SECRET"
+APP_BASE_URL="http://192.168.1.50:3000"
+UPLOAD_DIR="./uploads"
+RESTAURANT_TIMEZONE="Asia/Damascus"
+```
+Note: These are illustrative values. Do not commit `.env` to Git, and do not use the example passwords as-is.
+
+13. Decisions to Finalize with the Restaurant Owner Before Finalizing v1
+- What is the actual currency? Do prices include tax or service charges?
+- Does the customer pay at the cashier or to the waiter? Is electronic payment needed? (The local version assumes no payment gateway).
+- Does the order go directly to the kitchen, or does it require staff approval first?
+- Can the customer cancel an order before the chef accepts it?
+- Is order modification allowed after the kitchen accepts it? (Recommended: No, ask a waiter for assistance).
+- Does the restaurant require bill splitting or partial payments?
+- Are there meal add-ons/options such as size or extras? (Not currently modeled in the database tables).
+- Is there more than one kitchen or preparation station?
+- Does the restaurant owner want access to the admin dashboard from outside the restaurant's local network?
+
+Note: Do not implement these features by default until they are confirmed.

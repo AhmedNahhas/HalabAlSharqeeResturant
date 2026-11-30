@@ -1,14 +1,33 @@
+import { useEffect, useState } from 'react'
 import { Link, Outlet } from 'react-router-dom'
-import { useStore } from '../context/StoreContext'
 import { useCart } from '../context/CartContext'
 import { Logo } from '../components/Logo'
 import { CartIcon } from '../components/icons'
+import { api, type PublicTable } from '../lib/api'
 
 export function CustomerLayout() {
-  const { tables } = useStore()
   const { tableToken, count } = useCart()
-  const table = tables.find((item) => item.publicToken === tableToken)
+  const [table, setTable] = useState<PublicTable | null>(null)
   const menuHref = tableToken ? `/menu?table=${tableToken}` : '/menu'
+
+  useEffect(() => {
+    let active = true
+    if (!tableToken) {
+      setTable(null)
+      return
+    }
+    api
+      .getPublicTable(tableToken)
+      .then((t) => {
+        if (active) setTable(t)
+      })
+      .catch(() => {
+        if (active) setTable(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [tableToken])
 
   return (
     <div className="customer-app">

@@ -6,22 +6,44 @@ import { FoodImage } from '../../components/FoodImage'
 import { EmptyState } from '../../components/EmptyState'
 import { ArrowLeftIcon } from '../../components/icons'
 import { formatMoney } from '../../lib/format'
+import { api, type PublicTable } from '../../lib/api'
 
 export function CustomerMenuPage() {
   const [searchParams] = useSearchParams()
   const token = searchParams.get('table') ?? ''
-  const { tables, categories, menuItems, settings } = useStore()
+  const { categories, menuItems, settings } = useStore()
   const { setTableToken } = useCart()
   const [selected, setSelected] = useState('all')
+  const [table, setTable] = useState<PublicTable | null>(null)
+  const [invalidToken, setInvalidToken] = useState(false)
 
   useEffect(() => {
     if (token) setTableToken(token)
   }, [token, setTableToken])
 
-  const table =
-    tables.find((item) => item.publicToken === token) ??
-    tables.find((item) => item.isActive)
-  const invalidToken = Boolean(token) && !tables.some((t) => t.publicToken === token)
+  useEffect(() => {
+    let active = true
+    if (!token) {
+      setTable(null)
+      setInvalidToken(false)
+      return
+    }
+    api
+      .getPublicTable(token)
+      .then((t) => {
+        if (!active) return
+        setTable(t)
+        setInvalidToken(false)
+      })
+      .catch(() => {
+        if (!active) return
+        setTable(null)
+        setInvalidToken(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [token])
 
   const activeCategories = useMemo(
     () =>

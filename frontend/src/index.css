@@ -2552,3 +2552,156 @@ select::-ms-expand { display: none; }
   color: var(--text-muted);
   font-size: 12px;
 }
+
+/* ==========================================================================
+   Mobile / phone optimization (customer-facing pages)
+   The customer app is opened on phones via QR. These rules make it touch
+   friendly, readable, and free of iOS input-zoom, with safe-area support.
+   ========================================================================== */
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+/* Comfortable touch targets on touch devices */
+@media (max-width: 640px) {
+  .btn {
+    min-height: 44px;
+    padding: 10px 16px;
+    font-size: 15px;
+  }
+  .btn--sm { min-height: 38px; padding: 8px 12px; font-size: 13.5px; }
+  .btn--xs { min-height: 34px; padding: 6px 10px; font-size: 12.5px; }
+  .icon-btn { min-width: 40px; min-height: 40px; }
+
+  /* Prevent iOS Safari auto-zoom on focus (needs >=16px) */
+  .input,
+  .textarea,
+  .select,
+  .cart-item input.input {
+    font-size: 16px;
+  }
+
+  .stepper__btn { min-width: 40px; min-height: 40px; font-size: 18px; }
+  .stepper__value { font-size: 16px; min-width: 32px; }
+}
+
+/* Top bar: compact + safe-area (notch) */
+.customer-topbar__inner {
+  padding-top: calc(8px + env(safe-area-inset-top));
+  padding-bottom: 8px;
+  gap: 8px;
+}
+.customer-topbar__brand { font-size: 16px; }
+.customer-topbar__actions { gap: 8px; }
+.table-chip { font-size: 12px; padding: 4px 10px; }
+.cart-button { padding: 8px 10px; font-size: 12.5px; }
+
+/* Main content: bottom safe-area so sticky bars don't overlap */
+.customer-main {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+
+/* Menu hero stacks and shrinks on phones */
+@media (max-width: 640px) {
+  .menu-hero {
+    flex-direction: column;
+    align-items: stretch;
+    min-height: 0;
+  }
+  .menu-hero__content { padding: 18px 16px; }
+  .menu-hero h1 { font-size: 21px; margin-bottom: 8px; }
+  .menu-hero p { font-size: 13.5px; margin-bottom: 12px; }
+  .menu-hero__media {
+    width: 100%;
+    height: 150px;
+    order: -1;
+  }
+  .menu-section__head h2 { font-size: 17px; }
+}
+
+/* Category bar: horizontal swipe on phones (no wrap, no scrollbar) */
+@media (max-width: 640px) {
+  .category-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    padding-bottom: 4px;
+    margin-inline: -16px;
+    padding-inline: 16px;
+  }
+  .category-bar::-webkit-scrollbar { display: none; }
+  .category-pill {
+    scroll-snap-align: start;
+    padding: 8px 14px;
+    font-size: 13.5px;
+  }
+}
+
+/* Meal grid: keep 2 columns but tighter on small phones, 1 column on tiny */
+@media (max-width: 640px) {
+  .meal-grid { gap: 10px; }
+  .meal-card__media { height: 120px; }
+  .meal-card__body { padding: 10px; gap: 5px; }
+  .meal-card h3 { font-size: 14px; }
+  .meal-card p { font-size: 12px; }
+  .meal-card__cta { font-size: 12px; }
+}
+@media (max-width: 360px) {
+  .meal-grid { grid-template-columns: 1fr; }
+  .meal-card__media { height: 150px; }
+}
+
+/* Meal details: shorter image + sticky add-to-cart on phones */
+@media (max-width: 640px) {
+  .meal-details__media { height: 200px; }
+  .meal-details__title h1 { font-size: 20px; }
+  .meal-details__body .btn--block {
+    position: sticky;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    z-index: 5;
+    box-shadow: var(--shadow);
+  }
+}
+
+/* Cart: sticky summary bar at the bottom while scrolling items */
+@media (max-width: 760px) {
+  .cart-item { padding: 10px; gap: 10px; align-items: flex-start; }
+  .cart-item__thumb { width: 60px; height: 60px; }
+  .cart-item__controls { gap: 8px; flex-wrap: wrap; }
+
+  .cart-summary {
+    position: sticky;
+    bottom: 0;
+    z-index: 6;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    box-shadow: 0 -8px 24px -8px rgba(0, 0, 0, 0.45);
+    margin-top: 4px;
+  }
+  .cart-summary h2 { font-size: 16px; }
+}
+
+/* Tracking page: tighten on phones */
+@media (max-width: 640px) {
+  .page-narrow { padding: 16px 14px calc(20px + env(safe-area-inset-bottom)); }
+  .tracking-head h1 { font-size: 21px; }
+  .tracking-head__badges { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .tracking-card { padding: 14px; }
+}
+
+/* Auth page readable on phones */
+@media (max-width: 640px) {
+  .auth-page { padding: 16px 14px; align-items: flex-start; }
+  .auth-card { padding: 20px; }
+}

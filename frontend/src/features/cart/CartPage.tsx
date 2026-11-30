@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useStore } from '../../context/StoreContext'
 import { useCart } from '../../context/CartContext'
@@ -7,6 +7,7 @@ import { QuantityStepper } from '../../components/QuantityStepper'
 import { EmptyState } from '../../components/EmptyState'
 import { CartIcon, TrashIcon, WarningIcon } from '../../components/icons'
 import { formatMoney } from '../../lib/format'
+import { api, type PublicTable } from '../../lib/api'
 
 export function CartPage() {
   const {
@@ -20,24 +21,44 @@ export function CartPage() {
     total,
     clear,
   } = useCart()
-  const { tables, menuItems, settings, createOrder } = useStore()
+  const { menuItems, settings, createOrder } = useStore()
   const navigate = useNavigate()
   const [error, setError] = useState('')
+  const [table, setTable] = useState<PublicTable | null>(null)
+  const [submitting, setSubmitting] = useState(false)
 
-  const table =
-    tables.find((entry) => entry.publicToken === tableToken) ??
-    tables.find((entry) => entry.isActive)
+  useEffect(() => {
+    let active = true
+    if (tableToken) {
+      api
+        .getPublicTable(tableToken)
+        .then((t) => {
+          if (active) setTable(t)
+        })
+        .catch(() => {
+          if (active) setTable(null)
+        })
+    } else {
+      setTable(null)
+    }
+    return () => {
+      active = false
+    }
+  }, [tableToken])
+
   const menuById = new Map(menuItems.map((item) => [item.id, item]))
   const menuHref = tableToken ? `/menu?table=${tableToken}` : '/menu'
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!table) {
       setError('تعذر تحديد الطاولة. يرجى مسح رمز الطاولة من جديد.')
       return
     }
+    setSubmitting(true)
+    setError('')
     try {
-      const order = createOrder({
-        tableId: table.id,
+      const { order, orderAccessToken } = await createOrder({
+        tableToken,
         items: items.map((item) => ({
           menuItemId: item.menuItemId,
           quantity: item.quantity,
@@ -45,10 +66,18 @@ export function CartPage() {
         })),
         customerNote: orderNote || undefined,
       })
+      if (orderAccessToken) {
+        try {
+          sessionStorage.setItem(`hsh-order-token-${order.id}`, orderAccessToken)
+        } catch {
+          // ignore storage errors
+        }
+      }
       clear()
       navigate(`/orders/${order.id}`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إرسال الطلب')
+      setSubmitting(false)
     }
   }
 
@@ -178,8 +207,9 @@ export function CartPage() {
             type="button"
             className="btn btn--dark btn--block btn--lg"
             onClick={handleSubmit}
+            disabled={submitting}
           >
-            إرسال الطلب
+            {submitting ? 'جاري إرسال الطلب...' : 'إرسال الطلب'}
           </button>
           <p className="cart-summary__hint">
             سيتم احتساب الأسعار النهائية من المطعم عند تأكيد الطلب.

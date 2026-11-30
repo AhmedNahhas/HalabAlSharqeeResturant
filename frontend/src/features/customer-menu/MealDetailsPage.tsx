@@ -13,7 +13,7 @@ export function MealDetailsPage() {
   const { itemId } = useParams()
   const [searchParams] = useSearchParams()
   const token = searchParams.get('table') ?? ''
-  const { menuItems, categories, settings } = useStore()
+  const { menuItems, categories, settings, loading } = useStore()
   const { addItem, setTableToken } = useCart()
   const navigate = useNavigate()
   const [quantity, setQuantity] = useState(1)
@@ -24,6 +24,14 @@ export function MealDetailsPage() {
 
   const item = menuItems.find((entry) => entry.id === itemId && entry.isActive)
   const category = categories.find((entry) => entry.id === item?.categoryId)
+
+  if (loading) {
+    return (
+      <div className="page-narrow">
+        <EmptyState title="جاري التحميل" description="يرجى الانتظار..." />
+      </div>
+    )
+  }
 
   if (!item) {
     return (

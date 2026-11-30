@@ -14,7 +14,17 @@ export function ProtectedRoute({
   const { isAuthenticated, loading, can } = useAuth()
   const location = useLocation()
 
-  if (loading || !isAuthenticated) {
+  if (loading) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <p>جاري التحميل...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!isAuthenticated) {
     return <Navigate to="/login" replace state={{ from: location }} />
   }
 

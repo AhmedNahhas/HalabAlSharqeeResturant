@@ -250,6 +250,7 @@ export function MenuManagementPage() {
     categories,
     menuItems,
     settings,
+    deleteCategory,
     toggleCategoryActive,
     toggleMenuItemAvailability,
     updateMenuItem,
@@ -363,6 +364,32 @@ export function MenuManagementPage() {
                     >
                       {category.isActive ? 'تعطيل' : 'تفعيل'}
                     </button>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn--sm icon-btn--danger"
+                      title="حذف نهائي"
+                      aria-label={`حذف ${category.name}`}
+                      onClick={() => {
+                        const count = menuItems.filter(
+                          (item) => item.categoryId === category.id,
+                        ).length
+                        if (count > 0) {
+                          window.alert(
+                            'لا يمكن حذف قسم يحتوي على أصناف. احذف أو انقل الأصناف أولاً.',
+                          )
+                          return
+                        }
+                        if (
+                          window.confirm(
+                            `حذف القسم «${category.name}» نهائياً؟ لا يمكن التراجع.`,
+                          )
+                        ) {
+                          deleteCategory(category.id)
+                        }
+                      }}
+                    >
+                      <TrashIcon />
+                    </button>
                   </div>
                 </div>
               )
@@ -443,14 +470,9 @@ export function MenuManagementPage() {
                           {item.isActive ? (
                             <button
                               type="button"
-                              className="btn btn--ghost btn--sm btn--danger-text"
-                              onClick={() => {
-                                if (window.confirm('سيتم تعطيل الصنف وليس حذفه. متابعة؟')) {
-                                  deleteMenuItem(item.id)
-                                }
-                              }}
+                              className="btn btn--ghost btn--sm"
+                              onClick={() => updateMenuItem(item.id, { isActive: false })}
                             >
-                              <TrashIcon />
                               تعطيل
                             </button>
                           ) : (
@@ -462,6 +484,22 @@ export function MenuManagementPage() {
                               إعادة تفعيل
                             </button>
                           )}
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm btn--danger-text"
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `حذف الصنف «${item.name}» نهائياً؟ لا يمكن التراجع.`,
+                                )
+                              ) {
+                                deleteMenuItem(item.id)
+                              }
+                            }}
+                          >
+                            <TrashIcon />
+                            حذف نهائي
+                          </button>
                         </div>
                       </li>
                     ))}

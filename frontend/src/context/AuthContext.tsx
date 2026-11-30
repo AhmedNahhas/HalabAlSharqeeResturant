@@ -7,77 +7,61 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { useStore } from './StoreContext'
+import { api } from '../lib/api'
 import type { User, UserRole } from '../data/types'
-
-const STORAGE_KEY = 'hsh-auth-v1'
 
 interface AuthContextValue {
   user: User | null
   isAuthenticated: boolean
   loading: boolean
-  login: (username: string, password: string) => Promise<boolean>
-  logout: () => void
+  login: (username: string, password: string) => Promise<User | null>
+  logout: () => Promise<void>
   can: (role: UserRole) => boolean
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const { users } = useStore()
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     let active = true
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw) as { userId: string }
-        if (parsed?.userId && active) {
-          const found = users.find(
-            (u) => u.id === parsed.userId && u.isActive,
-          )
-          if (found) setUser(found)
-        }
-      }
-    } catch {
-      // ignore corrupt storage
-    }
-    setLoading(false)
+    api
+      .me()
+      .then((u) => {
+        if (active) setUser(u)
+      })
+      .catch(() => {
+        if (active) setUser(null)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
     return () => {
       active = false
     }
-  }, [users])
+  }, [])
 
-  const login = useCallback(
-    (username: string, password: string) => {
-      const found = users.find(
-        (u) => u.username === username.trim() && u.isActive,
-      )
-      if (!found) return Promise.resolve(false)
-      if (!password.trim()) return Promise.resolve(false)
-      setUser(found)
-      try {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({ userId: found.id }),
-        )
-      } catch {
-        // ignore storage errors
-      }
-      return Promise.resolve(true)
-    },
-    [users],
-  )
-
-  const logout = useCallback(() => {
-    setUser(null)
+  const login = useCallback(async (username: string, password: string) => {
     try {
-      localStorage.removeItem(STORAGE_KEY)
+      const { user: loggedIn } = await api.login(username, password)
+      setUser(loggedIn)
+      window.dispatchEvent(new Event('hsh:auth'))
+      return loggedIn
     } catch {
-      // ignore
+      return null
     }
+  }, [])
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout()
+    } catch {
+      // ignore network errors on logout
+    }
+    setUser(null)
+    window.dispatchEvent(new Event('hsh:auth'))
   }, [])
 
   const can = useCallback((role: UserRole) => user?.role === role, [user])

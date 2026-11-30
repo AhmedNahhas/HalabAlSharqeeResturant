@@ -9,7 +9,7 @@ export function LoginPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [searchParams] = useSearchParams()
-  const { login, user } = useAuth()
+  const { login } = useAuth()
   const navigate = useNavigate()
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -17,13 +17,18 @@ export function LoginPage() {
     setError('')
     setLoading(true)
     try {
-      const ok = await login(username, password)
-      if (!ok) {
+      const loggedIn = await login(username, password)
+      if (!loggedIn) {
         setError('اسم المستخدم أو كلمة المرور غير صحيحة.')
         setLoading(false)
         return
       }
-      const defaultRoute = user?.role === 'ADMIN' ? '/admin' : user?.role === 'CHEF' ? '/kitchen' : '/menu'
+      const defaultRoute =
+        loggedIn.role === 'ADMIN'
+          ? '/admin'
+          : loggedIn.role === 'CHEF'
+          ? '/kitchen'
+          : '/menu'
       navigate(searchParams.get('from') || defaultRoute, { replace: true })
     } catch {
       setError('تعذر تسجيل الدخول. حاول مرة أخرى.')

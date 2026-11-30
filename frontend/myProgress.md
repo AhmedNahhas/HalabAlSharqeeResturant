@@ -61,3 +61,41 @@ Inverted the design system from light to dark in `frontend/src/index.css`:
 - **Hardcoded light backgrounds** (`#efece8` used in food images, meal cards, cart thumbnails, tracking notes, timeline markers) → `var(--charcoal-pane)`
 - **Badges, notices, icon buttons:** recolored for dark canvas
 - Gold accent kept as primary brand color; dark text (`#1a1816`) retained only on gold surfaces (buttons, badges, active states)
+
+---
+
+# Backend Integration (Step 3 — connected to real API)
+
+The frontend now talks to the NestJS backend instead of the in-memory mock/localStorage.
+
+## What changed
+- **`src/lib/api.ts`** (new): typed fetch client for every backend endpoint
+  (auth, public menu/settings/table/orders, admin categories/menu-items/tables/orders/
+  payments/users/settings, kitchen). Uses `credentials: 'include'` (cookie auth) and
+  sends `x-order-token` / `Idempotency-Key` headers where required.
+- **`src/lib/socket.ts`** (new): Socket.IO client for realtime order/menu/table events.
+- **`src/lib/config.ts`**: added `API_BASE_URL` (`/api/v1`) + `resolveAssetUrl`.
+- **`AuthContext`**: real `POST /auth/login`, `/auth/logout`, `GET /auth/me`.
+  `login()` now returns the logged-in `User` (used by LoginPage for routing).
+- **`StoreContext`**: API-backed. Loads admin data when authenticated, otherwise public
+  menu + settings. All mutations call the API then refresh. Subscribes to realtime
+  events. `createOrder` is now async and returns `{ order, orderAccessToken }`.
+  Menu images sent as data URLs are uploaded via the image endpoint.
+- **`ProtectedRoute`**: shows a loading state while `me()` resolves (no false redirect).
+- **Customer pages** (`CustomerMenuPage`, `MealDetailsPage`, `CartPage`,
+  `OrderTrackingPage`, `CustomerLayout`): resolve the table via `GET /public/tables/:token`,
+  create orders via `POST /public/orders`, and track via `GET /public/orders/:id` using the
+  one-time order token stored in `sessionStorage` (`hsh-order-token-<orderId>`).
+- **`vite.config.ts`**: dev proxy for `/api` and `/uploads` → `http://localhost:3000`.
+- Admin/kitchen pages were left unchanged (StoreContext interface preserved).
+
+## How to run (full stack)
+- Backend: `cd backend && npm run start:dev` (serves API + built frontend at :3000).
+- Frontend dev: `cd frontend && npm run dev` (Vite on :5174, proxies to :3000).
+- Production: `cd frontend && npm run build`, then open `http://localhost:3000/`.
+- Demo login: `admin` / `admin` (ADMIN), `chef` / `admin` (CHEF).
+
+## Verified
+- `npm run build` passes (tsc + vite).
+- Backend serves the built SPA; `/api/v1/public/settings`, login (cookie),
+  `/admin/orders`, `/admin/payments` all return 200 with correct data.

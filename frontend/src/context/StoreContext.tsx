@@ -4,39 +4,26 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from 'react'
-import { createSeedState, type StoreState } from '../data/mock'
+import type { StoreState } from '../data/mock'
 import type {
   Category,
   DiningTable,
   MenuItem,
   Order,
   OrderStatus,
-  Payment,
   PaymentMethod,
-  PaymentStatus,
   RestaurantSettings,
   User,
   UserRole,
 } from '../data/types'
-
-const STORAGE_KEY = 'hsh-store-v1'
-const BROADCAST_CHANNEL = 'hsh-store'
-
-let broadcastChannel: BroadcastChannel | null = null
-function getBroadcastChannel(): BroadcastChannel | null {
-  if (typeof BroadcastChannel === 'undefined') return null
-  if (!broadcastChannel) {
-    broadcastChannel = new BroadcastChannel(BROADCAST_CHANNEL)
-  }
-  return broadcastChannel
-}
+import { api } from '../lib/api'
+import { getSocket } from '../lib/socket'
 
 export interface NewOrderInput {
-  tableId: string
+  tableToken: string
   items: Array<{ menuItemId: string; quantity: number; notes?: string }>
   customerNote?: string
 }
@@ -67,7 +54,9 @@ interface NewUserInput {
 }
 
 interface StoreContextValue extends StoreState {
-  createOrder: (input: NewOrderInput) => Order
+  loading: boolean
+  refresh: () => Promise<void>
+  createOrder: (input: NewOrderInput) => Promise<{ order: Order; orderAccessToken: string | null }>
   setOrderStatus: (orderId: string, status: OrderStatus) => void
   cancelOrder: (orderId: string, reason: string) => void
   recordPayment: (
@@ -77,6 +66,7 @@ interface StoreContextValue extends StoreState {
   refundPayment: (paymentId: string) => void
   addCategory: (input: NewCategoryInput) => void
   updateCategory: (id: string, patch: Partial<Category>) => void
+  deleteCategory: (id: string) => void
   toggleCategoryActive: (id: string) => void
   addMenuItem: (input: NewMenuItemInput) => void
   updateMenuItem: (id: string, patch: Partial<MenuItem>) => void
@@ -94,386 +84,296 @@ interface StoreContextValue extends StoreState {
 
 const StoreContext = createContext<StoreContextValue | null>(null)
 
-function makeId(prefix: string): string {
-  return `${prefix}-${crypto.randomUUID()}`
+const placeholderSettings: RestaurantSettings = {
+  restaurantName: 'حلب الشرقي',
+  currencyCode: 'SYP',
+  timezone: 'Asia/Damascus',
 }
 
-function makeToken(): string {
-  return `tbl-${crypto.randomUUID().replace(/-/g, '').slice(0, 22)}`
+const emptyState: StoreState = {
+  categories: [],
+  menuItems: [],
+  tables: [],
+  orders: [],
+  payments: [],
+  users: [],
+  settings: placeholderSettings,
 }
 
-function loadState(): StoreState {
+function newIdempotencyKey(): string {
+  return `cart-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function dataUrlToFile(dataUrl: string, name: string): File | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw) as StoreState
-      if (parsed && Array.isArray(parsed.orders) && Array.isArray(parsed.menuItems)) {
-        return parsed
-      }
-    }
+    const [header, base64] = dataUrl.split(',')
+    if (!header || !base64) return null
+    const mime = /:(.*?);/.exec(header)?.[1] ?? 'image/png'
+    const binary = atob(base64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    return new File([bytes], name, { type: mime })
   } catch {
-    // ignore corrupt storage and fall back to seed data
+    return null
   }
-  return createSeedState()
-}
-
-function computePaymentStatus(order: Order, payments: Payment[]): PaymentStatus {
-  const orderPayments = payments.filter((payment) => payment.orderId === order.id)
-  const completed = orderPayments
-    .filter((payment) => payment.status === 'COMPLETED')
-    .reduce((sum, payment) => sum + payment.amount, 0)
-  const refunded = orderPayments
-    .filter((payment) => payment.status === 'REFUNDED')
-    .reduce((sum, payment) => sum + payment.amount, 0)
-  const net = completed - refunded
-  if (refunded > 0 && net <= 0) return 'REFUNDED'
-  if (net >= order.totalAmount) return 'PAID'
-  if (net > 0) return 'PARTIALLY_PAID'
-  return 'UNPAID'
-}
-
-function applyStatus(order: Order, status: OrderStatus): Order {
-  const now = new Date().toISOString()
-  const next: Order = { ...order, status }
-  if (status === 'ACCEPTED') next.acceptedAt = now
-  if (status === 'PREPARING') next.preparingAt = now
-  if (status === 'READY') next.readyAt = now
-  if (status === 'SERVED') next.servedAt = now
-  if (status === 'CANCELLED') next.cancelledAt = now
-  return next
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<StoreState>(loadState)
-  const tabId = useRef(crypto.randomUUID())
-  const lastBroadcast = useRef<string | null>(null)
+  const [state, setState] = useState<StoreState>(emptyState)
+  const [loading, setLoading] = useState(true)
 
-  // Persist to localStorage and broadcast to other tabs (real-time sync for
-  // the kitchen screen across devices without a backend WebSocket).
-  useEffect(() => {
-    const serialized = JSON.stringify(state)
-    if (serialized === lastBroadcast.current) return
-    lastBroadcast.current = serialized
-
+  const refresh = useCallback(async () => {
     try {
-      localStorage.setItem(STORAGE_KEY, serialized)
+      const [categories, menuItems, tables, orders, payments, users, settings] =
+        await Promise.all([
+          api.listCategories(),
+          api.listMenuItems(),
+          api.listTables(),
+          api.listOrders(),
+          api.listPayments(),
+          api.listUsers(),
+          api.getSettings(),
+        ])
+      setState({ categories, menuItems, tables, orders, payments, users, settings })
     } catch {
-      // storage may be full or unavailable; the app still works in memory
+      // Not authenticated as staff -> load public data for customer pages.
+      try {
+        const [menu, settings] = await Promise.all([
+          api.getPublicMenu(),
+          api.getPublicSettings(),
+        ])
+        setState({
+          categories: menu.categories,
+          menuItems: menu.items,
+          tables: [],
+          orders: [],
+          payments: [],
+          users: [],
+          settings: { ...placeholderSettings, ...settings },
+        })
+      } catch {
+        // keep previous state on failure
+      }
+    } finally {
+      setLoading(false)
     }
-    const channel = getBroadcastChannel()
-    if (channel) {
-      channel.postMessage({ type: 'STATE', payload: state, tabId: tabId.current })
-    }
-  }, [state])
-
-  // Apply state broadcast from other tabs.
-  useEffect(() => {
-    const channel = getBroadcastChannel()
-    if (!channel) return undefined
-    const onMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; payload?: StoreState; tabId?: string } | undefined
-      if (!data || data.type !== 'STATE' || !data.payload) return
-      if (data.tabId === tabId.current) return
-      // Mark as already-broadcast so the receiving tab does not echo it back.
-      lastBroadcast.current = JSON.stringify(data.payload)
-      setState(data.payload)
-    }
-    channel.addEventListener('message', onMessage)
-    return () => channel.removeEventListener('message', onMessage)
   }, [])
+
+  useEffect(() => {
+    void refresh()
+    const onAuth = () => void refresh()
+    window.addEventListener('hsh:auth', onAuth)
+    return () => window.removeEventListener('hsh:auth', onAuth)
+  }, [refresh])
+
+  // Realtime updates from the backend.
+  useEffect(() => {
+    const socket = getSocket()
+    const onChange = () => void refresh()
+    socket.on('order.created', onChange)
+    socket.on('order.updated', onChange)
+    socket.on('order.status.updated', onChange)
+    socket.on('menu.updated', onChange)
+    socket.on('table.updated', onChange)
+    return () => {
+      socket.off('order.created', onChange)
+      socket.off('order.updated', onChange)
+      socket.off('order.status.updated', onChange)
+      socket.off('menu.updated', onChange)
+      socket.off('table.updated', onChange)
+    }
+  }, [refresh])
 
   const createOrder = useCallback(
-    (input: NewOrderInput): Order => {
-      const table = state.tables.find((item) => item.id === input.tableId)
-      if (!table || !table.isActive) {
-        throw new Error('الطاولة غير متاحة')
-      }
-      const items = input.items
-        .map((line) => {
-          const menuItem = state.menuItems.find((item) => item.id === line.menuItemId)
-          if (!menuItem || !menuItem.isActive || !menuItem.isAvailable) return null
-          const quantity = Math.max(1, Math.floor(line.quantity))
-          return {
-            id: makeId('order-item'),
-            menuItemId: menuItem.id,
-            itemNameSnapshot: menuItem.name,
-            unitPrice: menuItem.price,
-            quantity,
-            lineTotal: menuItem.price * quantity,
-            notes: line.notes?.trim() ? line.notes.trim() : undefined,
-          }
-        })
-        .filter((item): item is NonNullable<typeof item> => item !== null)
-
-      if (items.length === 0) {
-        throw new Error('لا توجد أصناف متاحة في الطلب')
-      }
-
-      const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0)
-      const maxNumber = state.orders.reduce(
-        (max, order) => Math.max(max, order.orderNumber),
-        1000,
-      )
-      const order: Order = {
-        id: makeId('order'),
-        orderNumber: maxNumber + 1,
-        tableId: table.id,
-        status: 'NEW',
-        paymentStatus: 'UNPAID',
-        subtotal,
-        discountAmount: 0,
-        totalAmount: subtotal,
-        customerNote: input.customerNote?.trim() ? input.customerNote.trim() : undefined,
-        createdAt: new Date().toISOString(),
-        items,
-      }
-      setState((current) => ({ ...current, orders: [order, ...current.orders] }))
-      return order
+    async (input: NewOrderInput) => {
+      const result = await api.createPublicOrder({
+        tableToken: input.tableToken,
+        items: input.items,
+        customerNote: input.customerNote,
+        idempotencyKey: newIdempotencyKey(),
+      })
+      await refresh()
+      return { order: result.order, orderAccessToken: result.orderAccessToken }
     },
-    [state.tables, state.menuItems, state.orders],
+    [refresh],
   )
 
-  const setOrderStatus = useCallback((orderId: string, status: OrderStatus) => {
-    setState((current) => ({
-      ...current,
-      orders: current.orders.map((order) =>
-        order.id === orderId ? applyStatus(order, status) : order,
-      ),
-    }))
-  }, [])
+  const setOrderStatus = useCallback(
+    (orderId: string, status: OrderStatus) => {
+      void api.kitchenSetStatus(orderId, status).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const cancelOrder = useCallback((orderId: string, reason: string) => {
-    setState((current) => ({
-      ...current,
-      orders: current.orders.map((order) =>
-        order.id === orderId
-          ? {
-              ...applyStatus(order, 'CANCELLED'),
-              cancelledReason: reason.trim() || 'إلغاء إداري',
-            }
-          : order,
-      ),
-    }))
-  }, [])
+  const cancelOrder = useCallback(
+    (orderId: string, reason: string) => {
+      void api.adminCancelOrder(orderId, reason).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
   const recordPayment = useCallback(
     (orderId: string, input: { amount: number; method: PaymentMethod; note?: string }) => {
-      setState((current) => {
-        const order = current.orders.find((item) => item.id === orderId)
-        if (!order) return current
-        const payment: Payment = {
-          id: makeId('payment'),
-          orderId,
-          amount: Math.max(0, Math.round(input.amount)),
-          method: input.method,
-          status: 'COMPLETED',
-          receivedByUserId: 'user-admin',
-          paidAt: new Date().toISOString(),
-          note: input.note?.trim() ? input.note.trim() : undefined,
-        }
-        const payments = [payment, ...current.payments]
-        const paymentStatus = computePaymentStatus(order, payments)
-        return {
-          ...current,
-          payments,
-          orders: current.orders.map((item) =>
-            item.id === orderId ? { ...item, paymentStatus } : item,
-          ),
-        }
-      })
+      void api.recordPayment(orderId, input).then(refresh).catch(() => undefined)
     },
-    [],
+    [refresh],
   )
 
-  const refundPayment = useCallback((paymentId: string) => {
-    setState((current) => {
-      const payment = current.payments.find((item) => item.id === paymentId)
-      if (!payment) return current
-      const payments = current.payments.map((item) =>
-        item.id === paymentId ? { ...item, status: 'REFUNDED' as const } : item,
-      )
-      const order = current.orders.find((item) => item.id === payment.orderId)
-      const paymentStatus = order ? computePaymentStatus(order, payments) : undefined
-      return {
-        ...current,
-        payments,
-        orders: current.orders.map((item) =>
-          item.id === payment.orderId && paymentStatus
-            ? { ...item, paymentStatus }
-            : item,
-        ),
-      }
-    })
-  }, [])
+  const refundPayment = useCallback(
+    (paymentId: string) => {
+      void api.refundPayment(paymentId).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const addCategory = useCallback((input: NewCategoryInput) => {
-    setState((current) => ({
-      ...current,
-      categories: [
-        ...current.categories,
-        {
-          id: makeId('category'),
-          name: input.name.trim(),
-          description: input.description?.trim() || undefined,
-          sortOrder: current.categories.length + 1,
-          isActive: true,
-        },
-      ],
-    }))
-  }, [])
+  const addCategory = useCallback(
+    (input: NewCategoryInput) => {
+      void api.createCategory(input).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const updateCategory = useCallback((id: string, patch: Partial<Category>) => {
-    setState((current) => ({
-      ...current,
-      categories: current.categories.map((category) =>
-        category.id === id ? { ...category, ...patch } : category,
-      ),
-    }))
-  }, [])
+  const updateCategory = useCallback(
+    (id: string, patch: Partial<Category>) => {
+      void api.updateCategory(id, patch).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const toggleCategoryActive = useCallback((id: string) => {
-    setState((current) => ({
-      ...current,
-      categories: current.categories.map((category) =>
-        category.id === id ? { ...category, isActive: !category.isActive } : category,
-      ),
-    }))
-  }, [])
+  const deleteCategory = useCallback(
+    (id: string) => {
+      void api.deleteCategory(id).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const addMenuItem = useCallback((input: NewMenuItemInput) => {
-    setState((current) => ({
-      ...current,
-      menuItems: [
-        ...current.menuItems,
-        {
-          id: makeId('menu-item'),
-          categoryId: input.categoryId,
-          name: input.name.trim(),
-          description: input.description?.trim() || undefined,
-          price: Math.max(0, Math.round(input.price)),
-          imagePath: input.imagePath ?? '',
-          isAvailable: input.isAvailable,
-          isActive: true,
-          sortOrder: current.menuItems.length + 1,
-        },
-      ],
-    }))
-  }, [])
+  const toggleCategoryActive = useCallback(
+    (id: string) => {
+      const current = state.categories.find((c) => c.id === id)
+      if (!current) return
+      void api.setCategoryActive(id, !current.isActive).then(refresh).catch(() => undefined)
+    },
+    [refresh, state.categories],
+  )
 
-  const updateMenuItem = useCallback((id: string, patch: Partial<MenuItem>) => {
-    setState((current) => ({
-      ...current,
-      menuItems: current.menuItems.map((item) =>
-        item.id === id ? { ...item, ...patch } : item,
-      ),
-    }))
-  }, [])
+  const addMenuItem = useCallback(
+    (input: NewMenuItemInput) => {
+      const { imagePath, ...rest } = input
+      void api
+        .createMenuItem(rest)
+        .then(async (created) => {
+          if (imagePath && imagePath.startsWith('data:')) {
+            const file = dataUrlToFile(imagePath, 'image.png')
+            if (file) await api.uploadItemImage(created.id, file)
+          }
+          await refresh()
+        })
+        .catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const deleteMenuItem = useCallback((id: string) => {
-    setState((current) => ({
-      ...current,
-      menuItems: current.menuItems.map((item) =>
-        item.id === id ? { ...item, isActive: false } : item,
-      ),
-    }))
-  }, [])
+  const updateMenuItem = useCallback(
+    (id: string, patch: Partial<MenuItem>) => {
+      const { imagePath, ...rest } = patch
+      void api
+        .updateMenuItem(id, rest)
+        .then(async () => {
+          if (imagePath && imagePath.startsWith('data:')) {
+            const file = dataUrlToFile(imagePath, 'image.png')
+            if (file) await api.uploadItemImage(id, file)
+          } else if (imagePath === '') {
+            await api.deleteItemImage(id)
+          }
+          await refresh()
+        })
+        .catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const toggleMenuItemAvailability = useCallback((id: string) => {
-    setState((current) => ({
-      ...current,
-      menuItems: current.menuItems.map((item) =>
-        item.id === id ? { ...item, isAvailable: !item.isAvailable } : item,
-      ),
-    }))
-  }, [])
+  const deleteMenuItem = useCallback(
+    (id: string) => {
+      void api.deleteMenuItem(id).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const addTable = useCallback((input: NewTableInput) => {
-    setState((current) => ({
-      ...current,
-      tables: [
-        ...current.tables,
-        {
-          id: makeId('table'),
-          tableNumber: input.tableNumber,
-          label: input.label?.trim() || undefined,
-          publicToken: makeToken(),
-          isActive: true,
-        },
-      ],
-    }))
-  }, [])
+  const toggleMenuItemAvailability = useCallback(
+    (id: string) => {
+      const current = state.menuItems.find((m) => m.id === id)
+      if (!current) return
+      void api.setMenuItemAvailability(id, !current.isAvailable).then(refresh).catch(() => undefined)
+    },
+    [refresh, state.menuItems],
+  )
 
-  const updateTable = useCallback((id: string, patch: Partial<DiningTable>) => {
-    setState((current) => ({
-      ...current,
-      tables: current.tables.map((table) =>
-        table.id === id ? { ...table, ...patch } : table,
-      ),
-    }))
-  }, [])
+  const addTable = useCallback(
+    (input: NewTableInput) => {
+      void api.createTable(input).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const deactivateTable = useCallback((id: string) => {
-    setState((current) => ({
-      ...current,
-      tables: current.tables.map((table) =>
-        table.id === id ? { ...table, isActive: false } : table,
-      ),
-    }))
-  }, [])
+  const updateTable = useCallback(
+    (id: string, patch: Partial<DiningTable>) => {
+      void api.updateTable(id, patch).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const rotateTableToken = useCallback((id: string) => {
-    setState((current) => ({
-      ...current,
-      tables: current.tables.map((table) =>
-        table.id === id ? { ...table, publicToken: makeToken() } : table,
-      ),
-    }))
-  }, [])
+  const deactivateTable = useCallback(
+    (id: string) => {
+      void api.deleteTable(id).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const updateSettings = useCallback((patch: Partial<RestaurantSettings>) => {
-    setState((current) => ({
-      ...current,
-      settings: { ...current.settings, ...patch },
-    }))
-  }, [])
+  const rotateTableToken = useCallback(
+    (id: string) => {
+      void api.rotateTableToken(id).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const addUser = useCallback((input: NewUserInput) => {
-    setState((current) => ({
-      ...current,
-      users: [
-        ...current.users,
-        {
-          id: makeId('user'),
-          fullName: input.fullName.trim(),
-          username: input.username.trim(),
-          role: input.role,
-          isActive: true,
-        },
-      ],
-    }))
-  }, [])
+  const updateSettings = useCallback(
+    (patch: Partial<RestaurantSettings>) => {
+      void api.updateSettings(patch).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const toggleUserActive = useCallback((id: string) => {
-    setState((current) => ({
-      ...current,
-      users: current.users.map((user) =>
-        user.id === id ? { ...user, isActive: !user.isActive } : user,
-      ),
-    }))
-  }, [])
+  const addUser = useCallback(
+    (input: NewUserInput) => {
+      void api
+        .createUser({ fullName: input.fullName, username: input.username, role: input.role, password: 'admin' })
+        .then(refresh)
+        .catch(() => undefined)
+    },
+    [refresh],
+  )
 
-  const updateUser = useCallback((id: string, patch: Partial<User>) => {
-    setState((current) => ({
-      ...current,
-      users: current.users.map((user) =>
-        user.id === id ? { ...user, ...patch } : user,
-      ),
-    }))
-  }, [])
+  const toggleUserActive = useCallback(
+    (id: string) => {
+      const current = state.users.find((u) => u.id === id)
+      if (!current) return
+      void api.setUserActive(id, !current.isActive).then(refresh).catch(() => undefined)
+    },
+    [refresh, state.users],
+  )
+
+  const updateUser = useCallback(
+    (id: string, patch: Partial<User>) => {
+      void api.updateUser(id, patch).then(refresh).catch(() => undefined)
+    },
+    [refresh],
+  )
 
   const value = useMemo<StoreContextValue>(
     () => ({
       ...state,
+      loading,
+      refresh,
       createOrder,
       setOrderStatus,
       cancelOrder,
@@ -481,6 +381,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refundPayment,
       addCategory,
       updateCategory,
+      deleteCategory,
       toggleCategoryActive,
       addMenuItem,
       updateMenuItem,
@@ -497,6 +398,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }),
     [
       state,
+      loading,
+      refresh,
       createOrder,
       setOrderStatus,
       cancelOrder,
@@ -504,6 +407,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refundPayment,
       addCategory,
       updateCategory,
+      deleteCategory,
       toggleCategoryActive,
       addMenuItem,
       updateMenuItem,
